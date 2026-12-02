@@ -1,0 +1,43 @@
+name: DevSecOps Pipeline
+
+on:
+  push:
+    branches: ["**"]          # every commit on any branch
+  pull_request:
+    branches: [main]          # every PR targeting main
+  workflow_dispatch:          # manual "Run workflow" button
+
+permissions:
+  contents: read              # least privilege by default
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true    # a new push cancels the old run on the same branch
+
+jobs:
+  runner-check:
+    name: Runner check
+    runs-on: [self-hosted, linux, devsecops]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Show pipeline context
+        run: |
+          echo "Event:   $EVENT"
+          echo "Branch:  $REF"
+          echo "Commit:  $SHA"
+          echo "Runner:  $(hostname)"
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+
+      - name: Check Docker access
+        run: docker version --format 'Docker server {{.Server.Version}}'
+
+      - name: Validate docker-compose file
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          echo "docker-compose.yml is valid"
