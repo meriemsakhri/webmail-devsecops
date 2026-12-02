@@ -1,0 +1,27 @@
+rules:
+  - id: roundcube-sql-injection
+    languages: [php]
+    severity: ERROR
+    message: >-
+      SQL query built by string concatenation (SQL injection risk).
+      Use placeholders instead: $db->query("... WHERE name = ?", $value)
+    metadata:
+      cwe: "CWE-89: SQL Injection"
+      owasp: "A03:2021 - Injection"
+      confidence: HIGH
+    pattern-either:
+      - pattern: $DB->query("..." . $X . "...", ...)
+      - pattern: $DB->query("..." . $X, ...)
+
+  - id: roundcube-raw-superglobal
+    languages: [php]
+    severity: WARNING
+    message: >-
+      Direct use of $_GET/$_POST/$_REQUEST. Use rcube_utils::get_input_string()
+      so Roundcube can sanitize the input.
+    metadata:
+      cwe: "CWE-20: Improper Input Validation"
+    pattern-either:
+      - pattern: $_GET[...]
+      - pattern: $_POST[...]
+      - pattern: $_REQUEST[...]

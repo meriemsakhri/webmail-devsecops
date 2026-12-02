@@ -2,42 +2,178 @@ name: DevSecOps Pipeline
 
 on:
   push:
-    branches: ["**"]          # every commit on any branch
+    branches: ["**"]
   pull_request:
-    branches: [main]          # every PR targeting main
-  workflow_dispatch:          # manual "Run workflow" button
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
-  contents: read              # least privilege by default
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true    # a new push cancels the old run on the same branch
+  cancel-in-progress: true
+
+env:
+  # Pinned scanner versions (never "latest": supply-chain protection)
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.28.0
+  SEMGREP_IMAGE: semgrep/semgrep:1.130.0
+  TRIVY_IMAGE: aquasec/trivy:0.69.3
 
 jobs:
-  runner-check:
-    name: Runner check
+  # ---------------------------------------------------------------
+  secrets:
+    name: Secret scanning (Gitleaks)
     runs-on: [self-hosted, linux, devsecops]
     steps:
-      - name: Checkout code
+      - name: Checkout (full history)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks on the whole Git history
+        run: |
+          mkdir -p reports
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE" \
+            git /repo --redact --no-banner \
+            --report-format json --report-path /repo/reports/gitleaks.json \
+            --exit-code 0
+
+      - name: Apply policy (any secret = block)
+        run: |
+          COUNT=$(jq 'length' reports/gitleaks.json)
+          {
+            echo "## Secret scanning (Gitleaks)"
+            echo "Secrets found: **$COUNT** (policy: any secret blocks the pipeline)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$COUNT" -gt 0 ]; then
+            jq -r '.[] | "- \(.RuleID) in \(.File):\(.StartLine) (commit \(.Commit[0:7]))"' \
+              reports/gitleaks.json | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::error::$COUNT secret(s) detected - pipeline blocked"
+            exit 1
+          fi
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: reports/gitleaks.json
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------
+  sast:
+    name: SAST (Semgrep)
+    runs-on: [self-hosted, linux, devsecops]
+    steps:
+      - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Show pipeline context
+      - name: Run Semgrep on our code
         run: |
-          echo "Event:   $EVENT"
-          echo "Branch:  $REF"
-          echo "Commit:  $SHA"
-          echo "Runner:  $(hostname)"
-        env:
-          EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
+          mkdir -p reports
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan \
+              --config p/php \
+              --config p/owasp-top-ten \
+              --config .semgrep/ \
+              --metrics=off \
+              --json --output reports/semgrep.json \
+              app/
 
-      - name: Check Docker access
-        run: docker version --format 'Docker server {{.Server.Version}}'
-
-      - name: Validate docker-compose file
+      - name: Apply policy (ERROR = block, WARNING = warn)
         run: |
-          cp .env.example .env
-          docker compose config --quiet
-          echo "docker-compose.yml is valid"
+          HIGH=$(jq '[.results[] | select(.extra.severity=="ERROR")]   | length' reports/semgrep.json)
+          MED=$(jq  '[.results[] | select(.extra.severity=="WARNING")] | length' reports/semgrep.json)
+          LOW=$(jq  '[.results[] | select(.extra.severity=="INFO")]    | length' reports/semgrep.json)
+          {
+            echo "## SAST (Semgrep)"
+            echo "| Severity | Count | Policy |"
+            echo "|---|---|---|"
+            echo "| ERROR (High/Critical) | $HIGH | Block |"
+            echo "| WARNING (Medium) | $MED | Warn |"
+            echo "| INFO (Low) | $LOW | Log only |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.results[] | "- [\(.extra.severity)] \(.check_id) at \(.path):\(.start.line)"' \
+            reports/semgrep.json | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$MED" -gt 0 ]; then
+            echo "::warning::$MED medium-severity finding(s) - review recommended"
+          fi
+          if [ "$HIGH" -gt 0 ]; then
+            echo "::error::$HIGH high-severity finding(s) - pipeline blocked"
+            exit 1
+          fi
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-report
+          path: reports/semgrep.json
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------
+  sca:
+    name: SCA (Trivy)
+    runs-on: [self-hosted, linux, devsecops]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Run Trivy filesystem scan
+        run: |
+          mkdir -p reports "$HOME/.cache/trivy"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/src" -v "$HOME/.cache/trivy:/cache" "$TRIVY_IMAGE" \
+            fs --cache-dir /cache \
+            --scanners vuln,secret,misconfig \
+            --format json --output /src/reports/trivy-fs.json \
+            /src
+
+      - name: Apply policy (CRITICAL/HIGH CVE or secret = block)
+        run: |
+          R=reports/trivy-fs.json
+          CRIT=$(jq '[.Results[]? | .Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length' $R)
+          HIGH=$(jq '[.Results[]? | .Vulnerabilities[]? | select(.Severity=="HIGH")] | length' $R)
+          MED=$(jq  '[.Results[]? | .Vulnerabilities[]? | select(.Severity=="MEDIUM")] | length' $R)
+          SECRETS=$(jq '[.Results[]? | .Secrets[]?] | length' $R)
+          MISCONF=$(jq '[.Results[]? | .Misconfigurations[]? | select(.Status=="FAIL")] | length' $R)
+          {
+            echo "## SCA (Trivy)"
+            echo "| Finding | Count | Policy |"
+            echo "|---|---|---|"
+            echo "| CRITICAL vulnerabilities | $CRIT | Block |"
+            echo "| HIGH vulnerabilities | $HIGH | Block |"
+            echo "| MEDIUM vulnerabilities | $MED | Warn |"
+            echo "| Secrets | $SECRETS | Block |"
+            echo "| Misconfigurations (Dockerfile) | $MISCONF | Report only |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.Results[]? | .Misconfigurations[]? | select(.Status=="FAIL")
+                 | "- [\(.Severity)] \(.ID) \(.Title)"' $R | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ $((CRIT + HIGH + SECRETS)) -gt 0 ]; then
+            echo "::error::Critical/High vulnerabilities or secrets found - pipeline blocked"
+            exit 1
+          fi
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-fs-report
+          path: reports/trivy-fs.json
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------
+  security-gate:
+    name: Security gate
+    needs: [secrets, sast, sca]
+    runs-on: [self-hosted, linux, devsecops]
+    steps:
+      - name: All security checks passed
+        run: |
+          echo "## Security gate: PASSED" >> "$GITHUB_STEP_SUMMARY"
+          echo "Secrets, SAST and SCA checks passed. Build & deployment allowed (Phase 4)."
