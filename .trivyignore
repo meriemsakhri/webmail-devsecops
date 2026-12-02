@@ -1,0 +1,3 @@
+# Accepted vulnerabilities (image scan)
+# Format: one CVE ID per line, with a comment explaining WHY it is accepted
+# and when it will be reviewed. Empty for now.

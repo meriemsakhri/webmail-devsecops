@@ -19,6 +19,7 @@ env:
   GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.28.0
   SEMGREP_IMAGE: semgrep/semgrep:1.130.0
   TRIVY_IMAGE: aquasec/trivy:0.69.3
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.16.1
 
 jobs:
   # ---------------------------------------------------------------
@@ -177,3 +178,176 @@ jobs:
         run: |
           echo "## Security gate: PASSED" >> "$GITHUB_STEP_SUMMARY"
           echo "Secrets, SAST and SCA checks passed. Build & deployment allowed (Phase 4)."
+
+  # ---------------------------------------------------------------
+  build-and-scan:
+    name: Build & image scan (Trivy)
+    needs: security-gate
+    runs-on: [self-hosted, linux, devsecops]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Build image tagged with the commit SHA
+        run: |
+          docker build -t "webmail-roundcube:${GITHUB_SHA}" app/
+          echo "Built webmail-roundcube:${GITHUB_SHA}"
+
+      - name: Scan the image with Trivy (no Docker socket)
+        run: |
+          mkdir -p reports "$HOME/.cache/trivy"
+          docker save -o reports/image.tar "webmail-roundcube:${GITHUB_SHA}"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/src" -w /src -v "$HOME/.cache/trivy:/cache" "$TRIVY_IMAGE" \
+            image --cache-dir /cache --scanners vuln \
+            --input /src/reports/image.tar \
+            --format json --output /src/reports/trivy-image.json
+          rm -f reports/image.tar
+
+      - name: Apply policy (CRITICAL with fix = block)
+        run: |
+          R=reports/trivy-image.json
+          V='[.Results[]? | .Vulnerabilities[]?]'
+          CRIT_FIX=$(jq "$V | map(select(.Severity==\"CRITICAL\" and (.FixedVersion // \"\") != \"\")) | length" $R)
+          HIGH_FIX=$(jq "$V | map(select(.Severity==\"HIGH\" and (.FixedVersion // \"\") != \"\")) | length" $R)
+          UNFIXED=$(jq  "$V | map(select((.Severity==\"CRITICAL\" or .Severity==\"HIGH\") and (.FixedVersion // \"\") == \"\")) | length" $R)
+          MED=$(jq      "$V | map(select(.Severity==\"MEDIUM\")) | length" $R)
+          {
+            echo "## Image scan (Trivy) - webmail-roundcube:${GITHUB_SHA:0:7}"
+            echo "| Finding | Count | Policy |"
+            echo "|---|---|---|"
+            echo "| CRITICAL with fix available | $CRIT_FIX | Block |"
+            echo "| HIGH with fix available | $HIGH_FIX | Warn |"
+            echo "| CRITICAL/HIGH without fix (upstream) | $UNFIXED | Report only |"
+            echo "| MEDIUM | $MED | Report only |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -r "$V | map(select(.Severity==\"CRITICAL\" and (.FixedVersion // \"\") != \"\"))[]
+                 | \"- [CRITICAL] \(.VulnerabilityID) in \(.PkgName) \(.InstalledVersion) -> fix \(.FixedVersion)\"" \
+            $R | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$HIGH_FIX" -gt 0 ]; then
+            echo "::warning::$HIGH_FIX HIGH vulnerabilities have a fix available - update base image"
+          fi
+          if [ "$CRIT_FIX" -gt 0 ]; then
+            echo "::error::$CRIT_FIX fixable CRITICAL vulnerabilities in the image - deployment blocked"
+            exit 1
+          fi
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: trivy-image-report
+          path: reports/trivy-image.json
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------
+  deploy:
+    name: Deploy to test environment
+    needs: build-and-scan
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: [self-hosted, linux, devsecops]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Create .env from GitHub Secrets
+        env:
+          MARIADB_ROOT_PASSWORD: ${{ secrets.MARIADB_ROOT_PASSWORD }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          umask 077
+          cat > .env <<ENVEOF
+          MARIADB_ROOT_PASSWORD=${MARIADB_ROOT_PASSWORD}
+          DB_NAME=roundcube
+          DB_USER=roundcube
+          DB_PASSWORD=${DB_PASSWORD}
+          IMAGE_TAG=${GITHUB_SHA}
+          ENVEOF
+
+      - name: Deploy the new version
+        run: |
+          docker compose up -d --no-build -V --remove-orphans
+          docker compose ps
+
+      - name: Wait until Roundcube is healthy
+        run: |
+          CID=$(docker compose ps -q roundcube)
+          for i in $(seq 1 24); do
+            STATUS=$(docker inspect --format '{{.State.Health.Status}}' "$CID")
+            echo "Attempt $i: $STATUS"
+            [ "$STATUS" = "healthy" ] && exit 0
+            sleep 5
+          done
+          echo "::error::Roundcube did not become healthy in 2 minutes"
+          docker compose logs roundcube --tail 50
+          exit 1
+
+      - name: Smoke test
+        run: |
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/)
+          echo "HTTP $CODE"
+          [ "$CODE" = "200" ]
+          {
+            echo "## Deployment"
+            echo "- Image: \`webmail-roundcube:${GITHUB_SHA:0:7}\`"
+            echo "- Health: healthy, smoke test HTTP $CODE"
+            echo "- URL: http://192.168.232.129:8080"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove secrets file
+        if: always()
+        run: rm -f .env
+
+  # ---------------------------------------------------------------
+  dast:
+    name: DAST (OWASP ZAP)
+    needs: deploy
+    runs-on: [self-hosted, linux, devsecops]
+    steps:
+      - name: Run ZAP baseline scan against the live app
+        run: |
+          mkdir -p reports
+          docker run --rm --user "$(id -u):$(id -g)" --network webmail-net \
+            -v "$PWD/reports:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-baseline.py -t http://roundcube -m 2 -I \
+            -J zap.json -r zap.html \
+            || echo "ZAP exit code $? - the policy step decides"
+
+      - name: Apply policy (High = block, Medium = warn)
+        run: |
+          R=reports/zap.json
+          HIGH=$(jq '[.site[].alerts[] | select(.riskcode=="3")] | length' $R)
+          MED=$(jq  '[.site[].alerts[] | select(.riskcode=="2")] | length' $R)
+          LOW=$(jq  '[.site[].alerts[] | select(.riskcode=="1")] | length' $R)
+          INFO=$(jq '[.site[].alerts[] | select(.riskcode=="0")] | length' $R)
+          {
+            echo "## DAST (OWASP ZAP baseline)"
+            echo "| Risk | Alerts | Policy |"
+            echo "|---|---|---|"
+            echo "| High | $HIGH | Block |"
+            echo "| Medium | $MED | Warn |"
+            echo "| Low | $LOW | Report only |"
+            echo "| Informational | $INFO | Report only |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.site[].alerts[] | select(.riskcode=="3" or .riskcode=="2" or .riskcode=="1")
+                 | "- [\(.riskdesc | split(" ")[0])] \(.name) (\(.count) URLs)"' $R \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$MED" -gt 0 ]; then
+            echo "::warning::$MED medium-risk DAST alert(s) - review recommended"
+          fi
+          if [ "$HIGH" -gt 0 ]; then
+            echo "::error::$HIGH high-risk DAST alert(s) - pipeline failed"
+            exit 1
+          fi
+
+      - name: Upload ZAP reports
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: zap-report
+          path: |
+            reports/zap.html
+            reports/zap.json
+          if-no-files-found: ignore

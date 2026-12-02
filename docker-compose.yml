@@ -31,7 +31,7 @@ services:
 
   roundcube:
     build: ./app
-    image: webmail-roundcube:local
+    image: webmail-roundcube:${IMAGE_TAG:-local}
     restart: unless-stopped
     depends_on:
       db:
