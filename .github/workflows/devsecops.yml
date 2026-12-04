@@ -319,13 +319,26 @@ jobs:
             -J zap.json -r zap.html \
             || echo "ZAP exit code $? - the policy step decides"
 
+      - name: Apply accepted risks (.zap/rules.tsv)
+        run: |
+          # IDs marked IGNORE in the rules file, as a JSON array: ["10110","10096"]
+          IGN=$(awk -F'\t' '$2=="IGNORE"{print $1}' .zap/rules.tsv | jq -R . | jq -cs .)
+          echo "Accepted-risk rule IDs: $IGN"
+          jq --argjson ign "$IGN" \
+            '[.site[].alerts[] | select((.pluginid|tostring) as $p | ($ign | index($p)) | not)]' \
+            reports/zap.json > reports/zap-filtered.json
+          jq --argjson ign "$IGN" \
+            '[.site[].alerts[] | select((.pluginid|tostring) as $p | ($ign | index($p)))]' \
+            reports/zap.json > reports/zap-accepted.json
+
       - name: Apply policy (High = block, Medium = warn)
         run: |
-          R=reports/zap.json
-          HIGH=$(jq '[.site[].alerts[] | select(.riskcode=="3")] | length' $R)
-          MED=$(jq  '[.site[].alerts[] | select(.riskcode=="2")] | length' $R)
-          LOW=$(jq  '[.site[].alerts[] | select(.riskcode=="1")] | length' $R)
-          INFO=$(jq '[.site[].alerts[] | select(.riskcode=="0")] | length' $R)
+          F=reports/zap-filtered.json
+          HIGH=$(jq '[.[] | select(.riskcode=="3")] | length' $F)
+          MED=$(jq  '[.[] | select(.riskcode=="2")] | length' $F)
+          LOW=$(jq  '[.[] | select(.riskcode=="1")] | length' $F)
+          INFO=$(jq '[.[] | select(.riskcode=="0")] | length' $F)
+          ACC=$(jq 'length' reports/zap-accepted.json)
           {
             echo "## DAST (OWASP ZAP baseline)"
             echo "| Risk | Alerts | Policy |"
@@ -334,13 +347,19 @@ jobs:
             echo "| Medium | $MED | Warn |"
             echo "| Low | $LOW | Report only |"
             echo "| Informational | $INFO | Report only |"
+            echo "| Accepted risks (.zap/rules.tsv) | $ACC | Excluded |"
             echo ""
-            echo "Accepted risks (ignored, see .zap/rules.tsv): $(grep -c IGNORE .zap/rules.tsv)"
-            echo ""
+            echo "**Active findings:**"
           } >> "$GITHUB_STEP_SUMMARY"
-          jq -r '.site[].alerts[] | select(.riskcode=="3" or .riskcode=="2" or .riskcode=="1")
-                 | "- [\(.riskdesc | split(" ")[0])] \(.name) (\(.count) URLs)"' $R \
+          jq -r '.[] | select(.riskcode=="3" or .riskcode=="2" or .riskcode=="1")
+                 | "- [\(.riskdesc | split(" ")[0])] \(.name) (\(.count) URLs)"' $F \
             | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo ""
+            echo "**Accepted risks (documented, excluded from policy):**"
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.[] | "- [\(.riskdesc | split(" ")[0])] \(.name) - rule \(.pluginid)"' \
+            reports/zap-accepted.json | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$MED" -gt 0 ]; then
             echo "::warning::$MED medium-risk DAST alert(s) - review recommended"
           fi
@@ -357,4 +376,6 @@ jobs:
           path: |
             reports/zap.html
             reports/zap.json
+            reports/zap-filtered.json
+            reports/zap-accepted.json
           if-no-files-found: ignore
