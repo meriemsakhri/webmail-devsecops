@@ -14,6 +14,15 @@ const USERS = [
 ];
 
 const PROFILES = {
+  demo: {
+    think: [0.5, 1.0],
+    duration: '2m30s',
+    stages: [
+      { duration: '30s', target: 100 },
+      { duration: '1m30s', target: 100 },
+      { duration: '30s', target: 0 },
+    ],
+  },
   load: {
     think: [0.5, 1.0],                 // 0.5 - 1.5 s between requests
     duration: '8m',

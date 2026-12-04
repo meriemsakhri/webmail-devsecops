@@ -13,8 +13,9 @@ EXTRA_ARGS=()
 case "$MODE" in
   smoke)  EXTRA_ARGS=(--vus 1 --iterations 1) ;;
   stress) PROFILE="stress" ;;
+  demo)   PROFILE="demo" ;;
   load)   PROFILE="load" ;;
-  *) echo "Unknown mode: $MODE (use load | stress | smoke)"; exit 1 ;;
+  *) echo "Unknown mode: $MODE (use load | stress | demo | smoke)"; exit 1 ;;
 esac
 TESTID="webmail-${MODE}-$(date +%Y%m%d-%H%M)"
 
