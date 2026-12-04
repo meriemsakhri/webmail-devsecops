@@ -8,7 +8,7 @@ contactPoints:
         type: telegram
         settings:
           bottoken: ${TELEGRAM_BOT_TOKEN}
-          chatid: "${TELEGRAM_CHAT_ID}"
+          chatid: "7757671007"
         disableResolveMessage: false
       # Internal channel: alert kept as an email in the Webmail
       - uid: email-ops
