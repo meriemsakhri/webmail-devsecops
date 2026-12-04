@@ -1,0 +1,8 @@
+apiVersion: 1
+policies:
+  - orgId: 1
+    receiver: ops-team
+    group_by: ['grafana_folder', 'alertname']
+    group_wait: 10s        # wait 10s to bundle related alerts
+    group_interval: 1m     # minimum time between updates of a group
+    repeat_interval: 1h    # remind every hour while still firing

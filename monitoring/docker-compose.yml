@@ -34,7 +34,7 @@ services:
     command:
       - --docker_only=true
       - --housekeeping_interval=15s
-      - --containerd-namespace=moby       # Docker 29 uses the "moby" namespace
+      - --containerd-namespace=moby
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
@@ -46,7 +46,7 @@ services:
   blackbox:
     image: prom/blackbox-exporter:v0.27.0
     restart: unless-stopped
-    networks: [monitoring, webmail-net]   # needs to reach http://roundcube
+    networks: [monitoring, webmail-net]
 
   loki:
     image: grafana/loki:3.5.3
@@ -80,6 +80,15 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
+      # Email alerts through the platform's own mail server (GreenMail)
+      GF_SMTP_ENABLED: "true"
+      GF_SMTP_HOST: "mail:3025"
+      GF_SMTP_FROM_ADDRESS: "grafana@lab.local"
+      GF_SMTP_FROM_NAME: "Grafana Alerts"
+      GF_SMTP_STARTTLS_POLICY: "NoStartTLS"
+      # Telegram secrets, read by the alerting provisioning file
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID}
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/etc/grafana/dashboards:ro
@@ -87,7 +96,7 @@ services:
     ports:
       - "3000:3000"
     depends_on: [prometheus, loki]
-    networks: [monitoring]
+    networks: [monitoring, webmail-net]   # webmail-net: to reach the "mail" SMTP server
 
 volumes:
   prometheus_data:
@@ -99,4 +108,4 @@ networks:
   monitoring:
     name: monitoring
   webmail-net:
-    external: true      # created by the webmail stack
+    external: true

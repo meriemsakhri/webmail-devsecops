@@ -379,3 +379,37 @@ jobs:
             reports/zap-filtered.json
             reports/zap-accepted.json
           if-no-files-found: ignore
+
+  # ---------------------------------------------------------------
+  notify:
+    name: Notify (Telegram)
+    needs: [secrets, sast, sca, security-gate, build-and-scan, deploy, dast]
+    if: always()
+    runs-on: [self-hosted, linux, devsecops]
+    steps:
+      - name: Send pipeline result to Telegram
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NEEDS: ${{ toJSON(needs) }}
+          REF: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          FAILED=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result=="failure") | .key] | join(", ")')
+          DEPLOY=$(echo "$NEEDS" | jq -r '.deploy.result')
+          if [ -n "$FAILED" ]; then
+            MSG=$(printf '❌ Pipeline BLOCKED\nBranch: %s (%s)\nCommit: %s by %s\nFailed jobs: %s\nDetails: %s' \
+              "$REF" "$EVENT" "${SHA:0:7}" "$ACTOR" "$FAILED" "$RUN_URL")
+          elif [ "$DEPLOY" = "success" ]; then
+            MSG=$(printf '✅ Deployed to test environment\nBranch: %s\nCommit: %s by %s\nAll security checks passed\nDetails: %s' \
+              "$REF" "${SHA:0:7}" "$ACTOR" "$RUN_URL")
+          else
+            MSG=$(printf '✅ Security checks passed (no deployment)\nBranch: %s (%s)\nCommit: %s by %s\nDetails: %s' \
+              "$REF" "$EVENT" "${SHA:0:7}" "$ACTOR" "$RUN_URL")
+          fi
+          curl -s -o /dev/null -w "Telegram HTTP %{http_code}\n" -X POST \
+            "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            -d chat_id="${TG_CHAT}" --data-urlencode text="$MSG"

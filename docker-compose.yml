@@ -25,7 +25,7 @@ services:
       GREENMAIL_OPTS: >-
         -Dgreenmail.setup.test.all
         -Dgreenmail.hostname=0.0.0.0
-        -Dgreenmail.users=alice:alice123@lab.local,bob:bob123@lab.local
+        -Dgreenmail.users=alice:alice123@lab.local,bob:bob123@lab.local,ops:ops123@lab.local
         -Dgreenmail.users.login=email
     networks: [webmail-net]
 

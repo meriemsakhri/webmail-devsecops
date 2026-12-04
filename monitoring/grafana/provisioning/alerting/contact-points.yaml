@@ -1,0 +1,19 @@
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: ops-team
+    receivers:
+      # External channel: works even when the Webmail is down
+      - uid: telegram-ops
+        type: telegram
+        settings:
+          bottoken: ${TELEGRAM_BOT_TOKEN}
+          chatid: "${TELEGRAM_CHAT_ID}"
+        disableResolveMessage: false
+      # Internal channel: alert kept as an email in the Webmail
+      - uid: email-ops
+        type: email
+        settings:
+          addresses: ops@lab.local
+          singleEmail: true
+        disableResolveMessage: false
