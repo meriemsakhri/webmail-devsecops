@@ -19,7 +19,7 @@ env:
   GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.28.0
   SEMGREP_IMAGE: semgrep/semgrep:1.130.0
   TRIVY_IMAGE: aquasec/trivy:0.69.3
-  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.16.1
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.17.1
 
 jobs:
   # ---------------------------------------------------------------
@@ -305,12 +305,17 @@ jobs:
     needs: deploy
     runs-on: [self-hosted, linux, devsecops]
     steps:
+      - name: Checkout (for ZAP rules file)
+        uses: actions/checkout@v5
+
       - name: Run ZAP baseline scan against the live app
         run: |
           mkdir -p reports
+          cp .zap/rules.tsv reports/rules.tsv
           docker run --rm --user "$(id -u):$(id -g)" --network webmail-net \
             -v "$PWD/reports:/zap/wrk:rw" "$ZAP_IMAGE" \
             zap-baseline.py -t http://roundcube -m 2 -I \
+            -c rules.tsv \
             -J zap.json -r zap.html \
             || echo "ZAP exit code $? - the policy step decides"
 
@@ -329,6 +334,8 @@ jobs:
             echo "| Medium | $MED | Warn |"
             echo "| Low | $LOW | Report only |"
             echo "| Informational | $INFO | Report only |"
+            echo ""
+            echo "Accepted risks (ignored, see .zap/rules.tsv): $(grep -c IGNORE .zap/rules.tsv)"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
           jq -r '.site[].alerts[] | select(.riskcode=="3" or .riskcode=="2" or .riskcode=="1")
