@@ -27,6 +27,7 @@ services:
         -Dgreenmail.hostname=0.0.0.0
         -Dgreenmail.users=alice:alice123@lab.local,bob:bob123@lab.local,ops:ops123@lab.local
         -Dgreenmail.users.login=email
+        -Dgreenmail.startup.timeout=10000
     networks: [webmail-net]
 
   roundcube:
