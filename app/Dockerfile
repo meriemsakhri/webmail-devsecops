@@ -1,4 +1,5 @@
 FROM roundcube/roundcubemail:latest-apache
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 
 # Add our custom plugin to the Roundcube sources
 COPY plugins/secure_notes /usr/src/roundcubemail/plugins/secure_notes
